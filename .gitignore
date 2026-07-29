@@ -1,0 +1,16 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Project runtime artefacts
+cache/
+logs/
+tle_2project/*.tle
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

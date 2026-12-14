@@ -1,242 +1,106 @@
-# Satellite Ground Station Automation System (SGSAS)
+# Satellite Ground Station Automation
 
-## Project Overview
+Software that runs the PES University satellite ground station without a human
+at the controls. Each day it pulls fresh orbital data, predicts every pass over
+Bengaluru, and steers the antenna to follow each satellite across the sky. It
+holds the dish inside mechanical safety limits and parks it between passes.
 
-The Satellite Automation System automates the process 
-of downloading the latest satellite TLE (Two-Line Element) data from the SatNOGS Database, filtering only the required satellites, and generating individual `.tle` files that can later be used by satellite tracking software such as Gpredict.
+## What it does
 
-This project eliminates the need for manually searching, downloading, and creating TLE files for each satellite.
+1. **Fetches orbital data.** Downloads the latest TLE (two-line element) sets
+   from the SatNOGS database and filters them to the station's watch list,
+   resolving name aliases and duplicates.
+2. **Syncs Gpredict.** Writes the fresh TLEs straight into Gpredict's satellite
+   database, replacing a manual menu step.
+3. **Predicts passes.** Uses Skyfield (SGP4) to compute rise, culmination and
+   set times, and live azimuth, elevation and range, for every satellite over
+   the station.
+4. **Tracks autonomously.** Picks the next satellite to rise, streams
+   azimuth/elevation to the rotator once a second over Hamlib's `rotctld` TCP
+   protocol, parks at loss of signal, and moves on to the next pass.
+5. **Enforces safety.** Never commands the dish below a 25° elevation floor
+   (the mount's weight and balance limit) or outside the allowed azimuth sector,
+   including sectors that wrap past 0°.
 
----
-
-# Features
-
-- Downloads the latest TLE database directly from SatNOGS
-- Stores the downloaded database locally
-- Reads the required satellite list from `satellites.txt`
-- Normalizes satellite names for accurate matching
-- Supports configurable satellite aliases using `aliases.json`
-- Prevents duplicate satellite exports
-- Generates one `.tle` file per satellite
-- Produces a detailed execution report
-- Saves reports inside the `logs/` directory
-
----
-
-# Project Structure
-
-```
-SatelliteAutomation/
-│
-├── cache/
-│   └── satellites.json
-│
-├── logs/
-│   └── report_YYYYMMDD_HHMMSS.txt
-│
-├── tle_2project/
-│   └── *.tle
-│
-├── aliases.json
-├── satellites.txt
-│
-├── config.py
-├── downloader.py
-├── exporter.py
-├── satellite_filter.py
-├── report.py
-├── utils.py
-├── main.py
-│
-├── requirements.txt
-└── README.md
-```
-
----
-
-# Workflow
+## Architecture
 
 ```
-SatNOGS Database
-        │
-        ▼
-Download Latest JSON
-        │
-        ▼
-Store Locally
-        │
-        ▼
-Read Required Satellites
-        │
-        ▼
-Normalize Names
-        │
-        ▼
-Apply Alias Mapping
-        │
-        ▼
-Remove Duplicate Matches
-        │
-        ▼
-Generate .tle Files
-        │
-        ▼
-Generate Report
+SatNOGS API ──► downloader ──► satellite_filter ──► exporter ──► tle_2project/*.tle
+                                    (aliases,             │
+                                  normalisation)          ├──► gpredict_sync ──► Gpredict satdata/
+                                                          │
+                                                          ▼
+                                          tracker (Skyfield / SGP4 pass prediction)
+                                                          │
+                                                          ▼
+                     ui (Tkinter) ◄── engine (tracking loop) ──► safety ──► rotator ──► rotctld ──► antenna
+                                                                                        ▲
+                                                                       fake_rotctld (simulator for testing)
 ```
 
----
+`engine.py` is UI-agnostic: it reports through log and status callbacks, so the
+same loop drives the Tkinter dashboard, the headless CLI, or a future web UI.
 
-# Required Files
-
-## satellites.txt
-
-Contains the list of satellites to be exported.
-
-Example:
-
-```
-ISS
-ARCSAT
-BLUEWALKER 3
-CARTOSAT 2A
-```
-
----
-
-## aliases.json
-
-Contains alternate names used by the SatNOGS database.
-
-Example:
-
-```json
-{
-    "ARCSAT": "ARCSAT 1"
-}
-```
-
----
-
-# Output
-
-## Generated TLE Files
-
-Each satellite is exported as an individual `.tle` file.
-
-Example:
-
-```
-ISS_ZARYA.tle
-
-CARTOSAT_2A.tle
-
-BLUEWALKER_3.tle
-```
-
-Each file contains:
-
-```
-Satellite Name
-TLE Line 1
-TLE Line 2
-```
-
----
-
-## Report
-
-A report is generated after every execution.
-
-Example:
-
-```
-Total Requested : 21
-
-Matched : 19
-
-Missing : 2
-
-Exported : 19
-```
-
-The report is saved inside:
-
-```
-logs/
-```
-
----
-
-# Requirements
-
-Python 3.10 or later
-
-Required packages:
-
-```
-requests
-```
-
-Install dependencies using:
+## Usage
 
 ```bash
 pip install -r requirements.txt
 ```
 
----
-
-# Running the Project
-
-Execute:
+**Daily data refresh only:**
 
 ```bash
 python main.py
 ```
 
----
+**Tracking CLI:**
 
-# Current Results
+```bash
+python track.py list                       # satellites available
+python track.py pos "ISS ZARYA"            # current az / el / range
+python track.py predict "ISS ZARYA" --hours 24
+python track.py track "ISS ZARYA"          # live-track one satellite
+python track.py auto                       # track every pass, forever
+python track.py day                        # refresh TLEs + Gpredict, then auto-track
+```
 
-Current implementation successfully:
+**Dashboard:**
 
-- Downloads the latest SatNOGS database
-- Filters required satellites
-- Exports individual TLE files
-- Generates execution reports
+```bash
+python ui.py
+```
 
-Current missing satellites:
+### Testing without hardware
 
-- GSAT-6
-- OCEANSAT 3
+`fake_rotctld.py` implements the subset of the `rotctld` protocol the tracker
+uses (`P`, `p`, `S`, `q`) and simulates a rotator slewing at a fixed rate. Run
+it, then any tracking command, and you can watch the virtual dish follow a real
+pass:
 
-These satellites are currently unavailable in the latest SatNOGS database and therefore are reported as missing rather than exported.
+```bash
+python fake_rotctld.py
+python track.py auto
+```
 
----
+This simulator was written before the controller, so the controller was tested
+end to end before the hardware was available.
 
-# Future Enhancements
+## Configuration
 
-- Automatic integration with Gpredict
-- Automatic TLE refresh
-- Scheduled downloads
-- Graphical User Interface (GUI)
-- Automatic orbit prediction
-- Pass scheduling
-- Multi-source TLE support
+Everything lives in `config.py`:
 
----
+| Setting | Default |
+|---|---|
+| Station location | PES University, 12.9351° N, 77.5350° E, 900 m |
+| Rotator daemon | `127.0.0.1:4533` |
+| Elevation limits | 25° to 90° |
+| Park position | az 0°, el 25° |
+| Update interval | 1 s |
+| Pass search window | 24 h |
 
-# Author
+The watch list is `satellites.txt`; alternate catalogue names go in
+`aliases.json`.
 
-**Mohammed Jawwaad Sheriff**
+## Author
 
-Bachelor of Technology (Computer Science Engineering)
-
-PES University
-
----
-
-# Version
-
-Version 1.0
-
-Status: **Phase 1 Complete**
+Mohammed Jawwaad Sheriff, B.Tech Computer Science, PES University
